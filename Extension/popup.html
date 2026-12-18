@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>本机额度面板</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div>
+        <h1>本机额度面板</h1>
+        <p class="subtitle">同步网页版额度与 API 余额到 Mac 桌面小组件</p>
+      </div>
+      <span id="bridge-pill" class="pill">检测中</span>
+    </header>
+
+    <section class="card" id="card-gemini">
+      <div class="card-head">
+        <span class="title">Gemini 网页版</span>
+        <span class="meta" id="meta-gemini">未同步</span>
+      </div>
+      <div class="values" id="val-gemini">点击下方按钮同步，或直接打开官方用量页</div>
+      <div class="actions">
+        <button id="sync-gemini" class="primary" type="button">立即同步</button>
+        <button id="open-gemini" class="ghost" type="button">打开页面</button>
+      </div>
+    </section>
+
+    <section class="card" id="card-minimax">
+      <div class="card-head">
+        <span class="title">MiniMax</span>
+        <span class="meta" id="meta-minimax">未同步</span>
+      </div>
+      <div class="values" id="val-minimax">打开官方用量页后自动同步，或点击立即同步</div>
+      <div class="actions">
+        <button id="sync-minimax" class="primary" type="button">立即同步</button>
+        <button id="open-minimax" class="ghost" type="button">打开页面</button>
+      </div>
+    </section>
+
+    <section class="card" id="card-openai">
+      <div class="card-head">
+        <span class="title">OpenAI API 余额</span>
+        <span class="meta" id="meta-openai">未同步</span>
+      </div>
+      <div class="values" id="val-openai">打开 Billing 概览页自动同步 Credit balance</div>
+      <div class="actions">
+        <button id="sync-openai" class="primary" type="button">立即同步</button>
+        <button id="open-openai" class="ghost" type="button">打开 Billing</button>
+      </div>
+    </section>
+
+    <section class="toggles">
+      <label class="toggle-row">
+        <span>Gemini 每 5 分钟后台自动同步</span>
+        <input id="opt-gemini" type="checkbox">
+      </label>
+      <label class="toggle-row">
+        <span>MiniMax 每 5 分钟后台自动同步</span>
+        <input id="opt-minimax" type="checkbox">
+      </label>
+      <label class="toggle-row">
+        <span>OpenAI Billing 每 5 分钟后台自动同步</span>
+        <input id="opt-openai" type="checkbox">
+      </label>
+      <label class="toggle-row">
+        <span>无标签页时允许静默拉取并自动关闭</span>
+        <input id="opt-bg-tab" type="checkbox">
+      </label>
+    </section>
+
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "本机额度面板",
+  "description": "自动读取已登录的 Gemini、MiniMax 与 OpenAI Billing 官方页面，实时同步到 Mac 桌面小组件。",
+  "version": "2.1.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo9/a2HIb73ELH1P+BVxB0YDNnnO4ufuljO4Jk+lMtBXLbk6/FkDk8WCglz+JzWjdRvT09CoBrlREoHhj1plgYMLA4pz/5GMQdeFqBLO3eVZcx39wXV05nz+FI0+4qI60lMNfHySJXCunSNa12GN1MqbSkX+IbWfl/u3rVrwFoCsSgpK2arbWEA/E08YuXo9egp+m/BJO61h5+/D+tIxKKL9QG2be83OgRG/nyh03VfZszLcgGtdW/s3rx5cEhkxlRQBFdDKlrk5vouYJwvBcvLM8JJwEXwc7e4fW3MPQbq6mTtcK1yRV1g201dP0kjqaqjkDh7z7PDUKlxhJBwS2hQIDAQAB",
+  "permissions": [
+    "scripting",
+    "nativeMessaging",
+    "alarms",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/usage*",
+    "https://gemini.google.com/u/*/usage*",
+    "https://platform.minimax.cn/console/usage*",
+    "https://platform.openai.com/settings/organization/billing*"
+  ],
+  "background": {
+    "service_worker": "tracker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/usage*",
+        "https://gemini.google.com/u/*/usage*",
+        "https://platform.minimax.cn/console/usage*",
+        "https://platform.openai.com/settings/organization/billing*"
+      ],
+      "js": ["reader.js", "content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "本机额度面板",
+    "default_popup": "popup.html"
+  }
+}

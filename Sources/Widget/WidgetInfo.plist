@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>LocalQuotaWidget</string>
+    <key>CFBundleDisplayName</key><string>AI 额度小组件</string>
+    <key>CFBundleIdentifier</key><string>local.quota.panel.widget</string>
+    <key>CFBundleExecutable</key><string>LocalQuotaWidget</string>
+    <key>CFBundlePackageType</key><string>XPC!</string>
+    <key>CFBundleShortVersionString</key><string>1.0.0</string>
+    <key>CFBundleVersion</key><string>18</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+    <key>DTCompiler</key><string>com.apple.compilers.llvm.clang.1_0</string>
+    <key>DTPlatformName</key><string>macosx</string>
+    <key>DTPlatformVersion</key><string>27.0</string>
+    <key>DTSDKName</key><string>macosx27.2</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>
+    </dict>
+</dict>
+</plist>

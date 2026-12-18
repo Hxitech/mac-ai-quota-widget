@@ -1,0 +1,27 @@
+# Build artifacts & signed app bundles (contain local developer code signatures)
+.build/
+交付/
+DerivedData/
+
+# Certificates, keys, provisioning profiles & local secrets
+*.p12
+*.pfx
+*.cer
+*.crt
+*.pem
+*.key
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*
+Readings/
+
+# Xcode user-specific workspace state (contains local macOS username)
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# Python & macOS junk
+__pycache__/
+*.pyc
+.DS_Store
