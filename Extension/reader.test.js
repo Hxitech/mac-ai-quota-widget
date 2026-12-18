@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { parse, parseOpenAIBalance, providerFor, readPage, extractProgressBars } = require("./reader.js");
+const { parse, parseOpenAIBalance, parseMiniMaxCredits, providerFor, readPage, extractProgressBars } = require("./reader.js");
 
 test("Gemini used percentages convert to remainder, keeping each reset with its own window", () => {
   const text = ["Usage limits", "Current usage", "62% used", "Resets at 2:55 PM", "Weekly limit", "3% used", "Resets Oct 21 at 12:43 PM"].join("\n");
@@ -127,4 +127,43 @@ test("only the official usage paths may be read", () => {
     "https://platform.openai.com/settings/organization/api-keys",
     "http://platform.openai.com/settings/organization/billing/overview",
   ]) assert.equal(providerFor(new URL(url)), undefined);
+});
+
+test("MiniMax console usage parses compound 5h used percentage, unlimited weekly quota, credits, and computes resetAt", async () => {
+  const text = [
+    "订阅配额",
+    "5h 限额",
+    "2 小时 36 分钟后重置",
+    "总额度 100% · 已用 2%",
+    "周限额",
+    "2 天 11 小时后重置",
+    "无限制",
+    "积分余额",
+    "明细",
+    "充值积分",
+    "18,493 积分 赠送积分 18,493",
+    "积分自动消耗",
+  ].join("\n");
+
+  assert.deepEqual(parse(text), [
+    { label: "5 小时", remaining: 98, resetText: "2 小时 36 分后" },
+    { label: "每周", remaining: 100, resetText: "2 天 11 小时后", unlimited: true },
+  ]);
+  assert.deepEqual(parseMiniMaxCredits(text), { credits: 18493, grantedCredits: 18493 });
+  assert.deepEqual(parseMiniMaxCredits("积分余额\n2,500\n赠送积分：500"), { credits: 2500, grantedCredits: 500 });
+  assert.equal(parseMiniMaxCredits("积分余额\n100 积分\n积分余额\n200 积分"), undefined);
+
+  const page = { querySelector: () => ({ innerText: text }) };
+  const data = await readPage(page, new URL("https://platform.minimax.cn/console/usage"), { maxAttempts: 2, intervalMs: 1 });
+  assert.equal(data.status, "ok");
+  assert.equal(data.provider, "minimax");
+  assert.equal(data.windows.length, 2);
+  assert.equal(data.windows[1].unlimited, true);
+  assert.equal(data.credits, 18493);
+  assert.equal(data.grantedCredits, 18493);
+  const obsMs = Date.parse(data.observedAt);
+  const reset5hMs = Date.parse(data.windows[0].resetAt);
+  const resetWeeklyMs = Date.parse(data.windows[1].resetAt);
+  assert.equal(Math.round((reset5hMs - obsMs) / 60000), 2 * 60 + 36);
+  assert.equal(Math.round((resetWeeklyMs - obsMs) / 3600000), 2 * 24 + 11);
 });

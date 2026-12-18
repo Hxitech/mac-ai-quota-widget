@@ -7,7 +7,7 @@ import Foundation
 struct BrowserBridge {
     private static let maxMessageSize = 16_384
     private static let windowLabels: Set<String> = ["5 小时", "每周", "每月", "每日"]
-    private static let resetPattern = #"^[0-9０-９A-Za-z 年月日周今天明后星期一二三四五六七八九十小时时秒分重置刷新后:：./+\-，,]{1,70}$"#
+    private static let resetPattern = #"^[0-9０-９A-Za-z 年月日周今天明后星期一二三四五六七八九十小时时钟分秒重置刷新后:：./+\-，,]{1,70}$"#
     private static let timeWords: Set<String> = [
         "am", "pm", "today", "tomorrow", "reset", "resets", "at", "on", "in", "h", "hr", "hrs", "hour", "hours",
         "m", "min", "mins", "minute", "minutes", "d", "day", "days", "s", "sec", "seconds",
@@ -89,11 +89,16 @@ struct BrowserBridge {
         let windows = reading.windows.map { window in
             QuotaWindow(label: window.label, remaining: window.remaining,
                         resetAt: window.resetDate.map { ISO8601DateFormatter().string(from: $0) },
-                        resetText: window.resetText.flatMap(cleanResetText))
+                        resetText: window.resetText.flatMap(cleanResetText),
+                        unlimited: window.unlimited == true ? true : nil)
         }
+        let allowCredits = reading.provider == .minimax && reading.status == .ok
+        let normalizedCredits = allowCredits ? reading.credits.map { (($0 * 100).rounded()) / 100 } : nil
+        let normalizedGranted = allowCredits ? reading.grantedCredits.map { (($0 * 100).rounded()) / 100 } : nil
         return QuotaReading(provider: reading.provider,
                             observedAt: ISO8601DateFormatter().string(from: reading.date ?? Date()),
-                            status: reading.status, windows: windows, detail: nil)
+                            status: reading.status, windows: windows, detail: nil,
+                            credits: normalizedCredits, grantedCredits: normalizedGranted)
     }
 
     static func validatedBalance(_ message: Data) throws -> BalanceReading {

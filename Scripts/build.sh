@@ -30,7 +30,7 @@ echo "1/6 编译主应用 LocalQuotaPanel（${arch}, macOS SDK ${sdk_ver}）…"
     Sources/PanelModel.swift \
     Sources/PanelView.swift \
     Sources/App.swift \
-    -framework WidgetKit -framework SwiftUI -framework AppKit -framework ServiceManagement -framework Security \
+    -framework WidgetKit -framework SwiftUI -framework AppKit -framework ServiceManagement -framework Security -framework UserNotifications \
     -o "$app/Contents/MacOS/LocalQuotaPanel"
 
 echo "2/6 编译 Chrome 桥接程序 LocalQuotaBridge…"

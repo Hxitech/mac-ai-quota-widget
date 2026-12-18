@@ -2,6 +2,7 @@ import AppKit
 import Security
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 import WidgetKit
 
 enum APIKeyStore {
@@ -151,31 +152,66 @@ enum DeepSeekBalanceClient {
     }
 }
 
+enum PanelTab: Hashable {
+    case dashboard, trends, setup
+}
+
+enum MenuBarSeverity {
+    case idle, normal, warning, critical
+
+    var nsColor: NSColor {
+        switch self {
+        case .idle: .secondaryLabelColor
+        case .normal: .systemGreen
+        case .warning: .systemOrange
+        case .critical: .systemRed
+        }
+    }
+}
+
+struct MenuBarSummary {
+    let lowestPercent: Int?
+    let severity: MenuBarSeverity
+    let tooltip: String
+}
+
 @MainActor
 final class PanelModel: ObservableObject {
     @Published private(set) var readings: [Provider: QuotaReading] = [:]
     @Published private(set) var balances: [BalanceProvider: BalanceReading] = [:]
     @Published private(set) var refreshing = false
     @Published private(set) var now = Date()
-    @Published var showingSetup = false
+    @Published var activeTab: PanelTab = .dashboard
     @Published var chromeRegistered = false
     @Published var connectionMessage: String?
     @Published var launchAtLogin = false
     @Published var deepSeekKeyConfigured = false
+    @Published var deepSeekKeyInput = ""
     @Published var deepSeekStatusMessage: String?
+    @Published var settings: PanelSettings = PanelSettingsStore.default.load()
+    @Published private(set) var pausedCLIProviders: Set<Provider> = []
+    @Published private(set) var historyVersion = 0
+    @Published private(set) var notificationPermissionNote: String?
+
+    var showingSetup: Bool {
+        get { activeTab == .setup }
+        set { activeTab = newValue ? .setup : .dashboard }
+    }
 
     private let localProviders: [Provider] = [.antigravity, .codex]
+    private var cliFailureCount: [Provider: Int] = [:]
+    private var alertState: QuotaAlertState = AlertStateStore.default.load()
     private var displayTimer: Timer?
     private var refreshTimer: Timer?
     private var distributedObservers: [NSObjectProtocol] = []
     private var wakeObserver: NSObjectProtocol?
 
     var connectedCount: Int {
-        Provider.allCases.filter { readings[$0]?.status == .ok }.count
+        settings.activeProviders.filter { readings[$0]?.status == .ok }.count
     }
 
     var latestUpdateDate: Date? {
-        let quotaDates = readings.values.compactMap(\.date)
+        let quotaDates = settings.activeProviders.compactMap { readings[$0]?.date }
         let balanceDates = balances.values.compactMap(\.date)
         return (quotaDates + balanceDates).max()
     }
@@ -184,19 +220,60 @@ final class PanelModel: ObservableObject {
         Bundle.main.bundleURL.path.hasPrefix("/Applications/")
     }
 
+    var menuBarSummary: MenuBarSummary {
+        var percentages: [Int] = []
+        var lines: [String] = []
+        for provider in settings.activeProviders {
+            guard let reading = readings[provider] else { continue }
+            if reading.status == .ok {
+                let finite = reading.windows.filter { !$0.isUnlimited }
+                percentages.append(contentsOf: finite.map(\.roundedPercent))
+                let summary = reading.windows.prefix(2).map { "\($0.compactLabel) \($0.valueBadgeText)" }.joined(separator: " / ")
+                lines.append("\(provider.shortName): \(summary)")
+            } else if pausedCLIProviders.contains(provider) || reading.status == .loginRequired {
+                lines.append("\(provider.shortName): 需登录")
+            }
+        }
+        for provider in BalanceProvider.allCases {
+            if let formatted = balances[provider]?.formattedAmount {
+                lines.append("\(provider.name): \(formatted)")
+            }
+        }
+        let lowest = percentages.min()
+        let severity: MenuBarSeverity
+        if let lowest {
+            if lowest < 10 {
+                severity = .critical
+            } else if lowest < 20 {
+                severity = .warning
+            } else {
+                severity = .normal
+            }
+        } else {
+            severity = .idle
+        }
+        let tooltip = lines.isEmpty ? "本机额度面板" : "本机额度面板\n" + lines.joined(separator: "\n")
+        return MenuBarSummary(lowestPercent: lowest, severity: severity, tooltip: tooltip)
+    }
+
     func start() {
+        settings = PanelSettingsStore.default.load()
         loadCachedReadings()
+        seedHistoryAndAlertsFromCache()
         deepSeekKeyConfigured = APIKeyStore.load(account: "deepseek") != nil
         ensureChromeBridgeRegistered(silent: true)
         syncLoginItemState()
         registerObservers()
-        refresh()
+        if settings.notificationsEnabled {
+            requestNotificationPermissionIfNeeded()
+        }
+        refresh(userInitiated: false)
 
         displayTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.loadWebReadings() }
         }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in self?.refresh(userInitiated: false) }
         }
     }
 
@@ -212,7 +289,7 @@ final class PanelModel: ObservableObject {
         )
         distributedObservers.append(
             dist.addObserver(forName: QuotaNotifications.refreshRequested, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+                Task { @MainActor in self?.refresh(userInitiated: true) }
             }
         )
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -220,7 +297,7 @@ final class PanelModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
-                self?.refresh()
+                self?.refresh(userInitiated: false)
             }
         }
     }
@@ -235,6 +312,26 @@ final class PanelModel: ObservableObject {
         }
     }
 
+    private func seedHistoryAndAlertsFromCache() {
+        var didRecord = false
+        for provider in settings.activeProviders {
+            guard let reading = readings[provider], reading.status == .ok else { continue }
+            if QuotaHistoryStore.default.record(reading, now: now) {
+                didRecord = true
+            }
+            if alertState.windows.isEmpty {
+                _ = QuotaAlertEvaluator.evaluateQuota(reading: reading, settings: settings, state: &alertState, now: now)
+            }
+        }
+        for balance in balances.values where balance.status == .ok {
+            if alertState.balanceLowSent[balance.provider.rawValue] == nil {
+                _ = QuotaAlertEvaluator.evaluateBalance(reading: balance, settings: settings, state: &alertState, now: now)
+            }
+        }
+        AlertStateStore.default.save(alertState)
+        if didRecord { historyVersion += 1 }
+    }
+
     func loadWebReadings() {
         now = Date()
         var changed = false
@@ -242,12 +339,14 @@ final class PanelModel: ObservableObject {
             if let reading = ReadingsStore.default.read(provider),
                readings[provider] != reading {
                 readings[provider] = reading
+                recordAndEvaluateQuota(reading)
                 changed = true
             }
         }
         if let openaiBalance = ReadingsStore.default.readBalance(.openai),
            balances[.openai] != openaiBalance {
             balances[.openai] = openaiBalance
+            evaluateAndDeliverBalanceAlerts(openaiBalance)
             changed = true
         }
         if changed {
@@ -255,17 +354,41 @@ final class PanelModel: ObservableObject {
         }
     }
 
-    func refresh() {
+    func refresh(userInitiated: Bool = true) {
         loadWebReadings()
         guard !refreshing else { return }
         guard let script = Bundle.main.url(forResource: "collect", withExtension: "py") else { return }
+        if userInitiated {
+            pausedCLIProviders.removeAll()
+            cliFailureCount.removeAll()
+        }
+        let targets = localProviders.filter { provider in
+            settings.isEnabled(provider) && (userInitiated || !pausedCLIProviders.contains(provider))
+        }
+        if targets.isEmpty && !settings.activeProviders.isEmpty {
+            let dsKey = APIKeyStore.load(account: "deepseek")
+            deepSeekKeyConfigured = dsKey != nil
+            guard let dsKey else { return }
+            refreshing = true
+            Task {
+                let balance = await DeepSeekBalanceClient.fetch(apiKey: dsKey)
+                self.balances[.deepseek] = balance
+                try? ReadingsStore.default.saveBalance(balance)
+                self.evaluateAndDeliverBalanceAlerts(balance)
+                self.refreshing = false
+                self.now = Date()
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            return
+        }
+
         refreshing = true
         let dsKey = APIKeyStore.load(account: "deepseek")
         deepSeekKeyConfigured = dsKey != nil
 
         Task {
             await withTaskGroup(of: Void.self) { group in
-                for provider in localProviders {
+                for provider in targets {
                     group.addTask {
                         let result = await Self.collect(provider, script: script)
                         await MainActor.run {
@@ -276,8 +399,7 @@ final class PanelModel: ObservableObject {
                                 windows: [],
                                 detail: "客户端暂时无法返回有效额度。"
                             )
-                            self.readings[provider] = reading
-                            try? ReadingsStore.default.save(reading)
+                            self.applyLocalCLIResult(reading, for: provider)
                         }
                     }
                 }
@@ -287,6 +409,7 @@ final class PanelModel: ObservableObject {
                         await MainActor.run {
                             self.balances[.deepseek] = balance
                             try? ReadingsStore.default.saveBalance(balance)
+                            self.evaluateAndDeliverBalanceAlerts(balance)
                         }
                     }
                 }
@@ -294,6 +417,130 @@ final class PanelModel: ObservableObject {
             refreshing = false
             now = Date()
             WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    private func applyLocalCLIResult(_ rawReading: QuotaReading, for provider: Provider) {
+        var reading = rawReading
+        let previousWasOK = readings[provider]?.status == .ok
+
+        switch reading.status {
+        case .ok:
+            pausedCLIProviders.remove(provider)
+            cliFailureCount[provider] = 0
+            recordAndEvaluateQuota(reading)
+        case .loginRequired:
+            pausedCLIProviders.insert(provider)
+            cliFailureCount[provider, default: 0] += 1
+        case .error:
+            let detail = reading.detail ?? ""
+            let looksLikeAuthOrTimeout = detail.contains("超时") || detail.contains("登录")
+            cliFailureCount[provider, default: 0] += 1
+            if looksLikeAuthOrTimeout && (!previousWasOK || cliFailureCount[provider, default: 0] >= 2) {
+                pausedCLIProviders.insert(provider)
+                reading = QuotaReading(
+                    provider: provider,
+                    observedAt: reading.observedAt,
+                    status: .loginRequired,
+                    windows: [],
+                    detail: "客户端未登录或授权超时，已暂停后台自动刷新（避免反复弹窗）；登录后点刷新即可恢复。"
+                )
+            }
+        case .unavailable:
+            cliFailureCount[provider, default: 0] += 1
+            if cliFailureCount[provider, default: 0] >= 2 {
+                pausedCLIProviders.insert(provider)
+            }
+        }
+
+        readings[provider] = reading
+        try? ReadingsStore.default.save(reading)
+    }
+
+    func historySeries(for provider: Provider) -> [(window: String, points: [HistoryPoint])] {
+        let since = now.addingTimeInterval(-7 * 86_400)
+        return QuotaHistoryStore.default.series(for: provider, since: since, now: now)
+    }
+
+    func setProviderEnabled(_ provider: Provider, _ enabled: Bool) {
+        if !enabled && settings.enabledProviders.count <= 1 && settings.isEnabled(provider) {
+            return
+        }
+        if enabled {
+            settings.enabledProviders.insert(provider)
+        } else {
+            settings.enabledProviders.remove(provider)
+        }
+        persistSettings()
+        if enabled && localProviders.contains(provider) {
+            pausedCLIProviders.remove(provider)
+            cliFailureCount[provider] = 0
+            refresh(userInitiated: true)
+        }
+    }
+
+    func setShowMenuBarBadge(_ enabled: Bool) {
+        settings.showMenuBarBadge = enabled
+        persistSettings()
+    }
+
+    func setNotificationsEnabled(_ enabled: Bool) {
+        settings.notificationsEnabled = enabled
+        persistSettings()
+        if enabled {
+            requestNotificationPermissionIfNeeded()
+        }
+    }
+
+    func setNotifyOnReset(_ enabled: Bool) {
+        settings.notifyOnReset = enabled
+        persistSettings()
+    }
+
+    func setLowQuotaThreshold(_ threshold: Int) {
+        settings.lowQuotaThreshold = min(max(threshold, 5), 50)
+        persistSettings()
+    }
+
+    private func persistSettings() {
+        try? PanelSettingsStore.default.save(settings)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private func recordAndEvaluateQuota(_ reading: QuotaReading) {
+        if QuotaHistoryStore.default.record(reading, now: now) {
+            historyVersion += 1
+        }
+        let events = QuotaAlertEvaluator.evaluateQuota(reading: reading, settings: settings, state: &alertState, now: now)
+        AlertStateStore.default.save(alertState)
+        deliverAlerts(events)
+    }
+
+    private func evaluateAndDeliverBalanceAlerts(_ balance: BalanceReading) {
+        let events = QuotaAlertEvaluator.evaluateBalance(reading: balance, settings: settings, state: &alertState, now: now)
+        AlertStateStore.default.save(alertState)
+        deliverAlerts(events)
+    }
+
+    private func requestNotificationPermissionIfNeeded() {
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            Task { @MainActor in
+                self?.notificationPermissionNote = granted ? nil : "请在「系统设置 → 通知」中允许本机额度面板发送通知。"
+            }
+        }
+    }
+
+    private func deliverAlerts(_ events: [QuotaAlertEvent]) {
+        guard !events.isEmpty, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let center = UNUserNotificationCenter.current()
+        for event in events {
+            let content = UNMutableNotificationContent()
+            content.title = event.title
+            content.body = event.body
+            content.sound = .default
+            let request = UNNotificationRequest(identifier: event.id, content: content, trigger: nil)
+            center.add(request)
         }
     }
 
@@ -311,6 +558,7 @@ final class PanelModel: ObservableObject {
                 let balance = await DeepSeekBalanceClient.fetch(apiKey: trimmed)
                 balances[.deepseek] = balance
                 try? ReadingsStore.default.saveBalance(balance)
+                evaluateAndDeliverBalanceAlerts(balance)
                 now = Date()
                 WidgetCenter.shared.reloadAllTimelines()
                 if let formatted = balance.formattedAmount {

@@ -45,6 +45,19 @@ function formatMoney(currency, amount) {
   return `${sign}${sym}${Math.abs(amount).toFixed(2)}`;
 }
 
+function formatLocalReset(w) {
+  if (w?.resetAt) {
+    const d = new Date(w.resetAt);
+    if (!Number.isNaN(d.getTime())) {
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      if (d.getTime() - Date.now() < 86_400_000) return `${hh}:${mm}`;
+      return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+    }
+  }
+  return w?.resetText || "";
+}
+
 function renderCard(provider, reading) {
   const metaEl = document.getElementById(`meta-${provider}`);
   const valEl = document.getElementById(`val-${provider}`);
@@ -64,9 +77,17 @@ function renderCard(provider, reading) {
     return;
   }
   if (reading.status === "ok" && Array.isArray(reading.windows) && reading.windows.length) {
-    valEl.innerHTML = reading.windows
-      .map(w => `${w.label} <strong>${Math.round(w.remaining)}%</strong>${w.resetText ? ` (${w.resetText})` : ""}`)
+    const windowHtml = reading.windows
+      .map(w => {
+        const reset = formatLocalReset(w);
+        const value = w.unlimited ? "无限制" : `${Math.round(w.remaining)}%`;
+        return `${w.label} <strong>${value}</strong>${reset ? ` (${reset})` : ""}`;
+      })
       .join(" · ");
+    const creditsHtml = typeof reading.credits === "number"
+      ? ` · 积分 <strong>${reading.credits.toLocaleString("en-US")}</strong>`
+      : "";
+    valEl.innerHTML = windowHtml + creditsHtml;
   } else if (reading.status === "loginRequired") {
     valEl.textContent = "需要登录官方页面，请点「打开页面」登录后重试";
   } else {

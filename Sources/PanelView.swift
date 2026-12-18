@@ -4,7 +4,6 @@ import SwiftUI
 struct PopoverDashboardView: View {
     @ObservedObject var model: PanelModel
     let quitAction: () -> Void
-    @State private var deepSeekKeyInput = ""
 
     private let gridColumns = [
         GridItem(.flexible(), spacing: 10),
@@ -16,10 +15,12 @@ struct PopoverDashboardView: View {
             header
             Divider().opacity(0.45)
 
-            if model.showingSetup {
-                setupView
-            } else {
+            if model.activeTab == .dashboard {
                 dashboardView
+            } else if model.activeTab == .trends {
+                trendsView
+            } else {
+                setupView
             }
         }
         .frame(width: 380)
@@ -32,11 +33,11 @@ struct PopoverDashboardView: View {
                 Image(systemName: "gauge.with.dots.needle.67percent")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.tint)
-                Text(model.showingSetup ? "连接与 API 配置" : "AI 额度")
+                Text(headerTitle)
                     .font(.system(size: 14, weight: .semibold, design: .rounded))
             }
 
-            if !model.showingSetup {
+            if model.activeTab == .dashboard {
                 if model.refreshing {
                     ProgressView()
                         .controlSize(.mini)
@@ -50,9 +51,9 @@ struct PopoverDashboardView: View {
 
             Spacer()
 
-            if !model.showingSetup {
+            if model.activeTab != .setup {
                 Button {
-                    model.refresh()
+                    model.refresh(userInitiated: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 12, weight: .medium))
@@ -65,15 +66,28 @@ struct PopoverDashboardView: View {
 
             Button {
                 withAnimation(.easeInOut(duration: 0.16)) {
-                    model.showingSetup.toggle()
+                    model.activeTab = model.activeTab == .trends ? .dashboard : .trends
                 }
             } label: {
-                Image(systemName: model.showingSetup ? "xmark.circle.fill" : "slider.horizontal.3")
+                Image(systemName: model.activeTab == .trends ? "gauge.with.dots.needle.67percent" : "chart.xyaxis.line")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(model.activeTab == .trends ? Color.accentColor : Color.primary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .help(model.activeTab == .trends ? "返回仪表盘" : "查看 7 天消耗趋势")
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    model.activeTab = model.activeTab == .setup ? .dashboard : .setup
+                }
+            } label: {
+                Image(systemName: model.activeTab == .setup ? "xmark.circle.fill" : "slider.horizontal.3")
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.borderless)
-            .help(model.showingSetup ? "返回仪表盘" : "连接与 API 配置")
+            .help(model.activeTab == .setup ? "返回仪表盘" : "连接与设置")
 
             Button(action: quitAction) {
                 Image(systemName: "power")
@@ -87,27 +101,59 @@ struct PopoverDashboardView: View {
         .padding(.vertical, 10)
     }
 
-    private var dashboardView: some View {
-        VStack(spacing: 10) {
-            AntigravityHeroCard(reading: model.readings[.antigravity], now: model.now)
+    private var headerTitle: String {
+        switch model.activeTab {
+        case .dashboard: "AI 额度"
+        case .trends: "7 天趋势"
+        case .setup: "设置与连接"
+        }
+    }
 
-            LazyVGrid(columns: gridColumns, spacing: 10) {
-                ForEach([Provider.gemini, .codex]) { provider in
-                    ProviderGaugeCard(
-                        provider: provider,
-                        reading: model.readings[provider],
-                        now: model.now,
-                        onOpenWeb: provider.webURL != nil ? { model.openProviderPage(provider) } : nil
-                    )
-                }
+    private var dashboardView: some View {
+        let secondaryProviders = [Provider.gemini, .codex, .minimax].filter { model.settings.isEnabled($0) }
+
+        return VStack(spacing: 10) {
+            if model.settings.isEnabled(.antigravity) {
+                AntigravityHeroCard(reading: model.readings[.antigravity], now: model.now)
             }
 
-            ProviderGaugeCard(
-                provider: .minimax,
-                reading: model.readings[.minimax],
-                now: model.now,
-                onOpenWeb: { model.openProviderPage(.minimax) }
-            )
+            if secondaryProviders.count == 1, let single = secondaryProviders.first {
+                ProviderGaugeCard(
+                    provider: single,
+                    reading: model.readings[single],
+                    now: model.now,
+                    onOpenWeb: single.webURL != nil ? { model.openProviderPage(single) } : nil
+                )
+            } else if secondaryProviders.count == 2 {
+                LazyVGrid(columns: gridColumns, spacing: 10) {
+                    ForEach(secondaryProviders) { provider in
+                        ProviderGaugeCard(
+                            provider: provider,
+                            reading: model.readings[provider],
+                            now: model.now,
+                            onOpenWeb: provider.webURL != nil ? { model.openProviderPage(provider) } : nil
+                        )
+                    }
+                }
+            } else if secondaryProviders.count == 3 {
+                LazyVGrid(columns: gridColumns, spacing: 10) {
+                    ForEach([Provider.gemini, .codex]) { provider in
+                        ProviderGaugeCard(
+                            provider: provider,
+                            reading: model.readings[provider],
+                            now: model.now,
+                            onOpenWeb: provider.webURL != nil ? { model.openProviderPage(provider) } : nil
+                        )
+                    }
+                }
+
+                ProviderGaugeCard(
+                    provider: .minimax,
+                    reading: model.readings[.minimax],
+                    now: model.now,
+                    onOpenWeb: { model.openProviderPage(.minimax) }
+                )
+            }
 
             PopoverBalanceBar(
                 balances: model.balances,
@@ -117,11 +163,36 @@ struct PopoverDashboardView: View {
                     if model.deepSeekKeyConfigured {
                         model.openBalancePage(.deepseek)
                     } else {
-                        withAnimation(.easeInOut(duration: 0.16)) { model.showingSetup = true }
+                        withAnimation(.easeInOut(duration: 0.16)) { model.activeTab = .setup }
                     }
                 },
                 onTapOpenAI: { model.openBalancePage(.openai) }
             )
+
+            if !model.pausedCLIProviders.isEmpty {
+                let pausedNames = Provider.allCases
+                    .filter { model.pausedCLIProviders.contains($0) }
+                    .map(\.shortName)
+                    .joined(separator: " / ")
+                HStack(spacing: 6) {
+                    Image(systemName: "pause.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                    Text("\(pausedNames) 未登录，已暂停后台轮询防弹窗")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("重试") {
+                        model.refresh(userInitiated: true)
+                    }
+                    .font(.system(size: 10, weight: .semibold))
+                    .buttonStyle(.link)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
 
             HStack(spacing: 6) {
                 Circle()
@@ -136,6 +207,109 @@ struct PopoverDashboardView: View {
             .padding(.top, 1)
         }
         .padding(14)
+    }
+
+    private var trendsView: some View {
+        let _ = model.historyVersion
+        let since = model.now.addingTimeInterval(-7 * 86_400)
+
+        return ScrollView {
+            VStack(spacing: 10) {
+                ForEach(model.settings.activeProviders) { provider in
+                    let rawSeries = model.historySeries(for: provider)
+                    let sparkSeries = buildSparklineSeries(provider: provider, raw: rawSeries)
+                    let allPoints = rawSeries.flatMap(\.points)
+                    let minPct = allPoints.map(\.remaining).min()
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 5) {
+                            Image(systemName: provider.symbol)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(QuotaTheme.accent(for: provider))
+                            Text(provider.name)
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            Spacer()
+                            if let minPct {
+                                Text("7天最低 \(Int(minPct.rounded()))%")
+                                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                            } else {
+                                Text("暂无采样")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+
+                        if sparkSeries.isEmpty {
+                            Text("持续记录中，刷新或网页同步后将生成 7 天曲线（仅保留本机）。")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .padding(.vertical, 10)
+                        } else {
+                            QuotaSparklineView(series: sparkSeries, since: since, now: model.now)
+
+                            HStack(spacing: 8) {
+                                ForEach(Array(sparkSeries.prefix(3).enumerated()), id: \.offset) { _, item in
+                                    if let latest = item.points.last {
+                                        HStack(spacing: 3) {
+                                            Circle()
+                                                .fill(item.color)
+                                                .frame(width: 5.5, height: 5.5)
+                                            Text("\(shortSeriesLabel(item.label)) \(Int(latest.remaining.rounded()))%")
+                                                .font(.system(size: 9.5, design: .rounded))
+                                                .monospacedDigit()
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .lineLimit(1)
+                                    }
+                                }
+                                Spacer()
+                                Text(allPoints.count < 2 ? "采样中" : "近 7 天")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    .padding(11)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+                    }
+                }
+            }
+            .padding(14)
+        }
+        .frame(maxHeight: 450)
+    }
+
+    private func buildSparklineSeries(
+        provider: Provider,
+        raw: [(window: String, points: [HistoryPoint])]
+    ) -> [QuotaSparklineSeries] {
+        let palette: [Color] = [
+            QuotaTheme.accent(for: provider),
+            Color(red: 0.34, green: 0.82, blue: 0.68),
+            Color(red: 0.64, green: 0.54, blue: 1.0),
+            Color(red: 1.0, green: 0.68, blue: 0.25)
+        ]
+        return raw.enumerated().map { idx, item in
+            QuotaSparklineSeries(
+                label: item.window,
+                color: palette[idx % palette.count],
+                points: item.points
+            )
+        }
+    }
+
+    private func shortSeriesLabel(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "Claude 与 GPT · ", with: "3P ")
+            .replacingOccurrences(of: "Gemini · ", with: "G ")
+            .replacingOccurrences(of: "5 小时", with: "5h")
     }
 
     private var setupView: some View {
@@ -161,21 +335,21 @@ struct PopoverDashboardView: View {
 
                         HStack(spacing: 6) {
                             SecureField(model.deepSeekKeyConfigured ? "输入新 Key 以覆盖（sk-...）" : "粘贴 DeepSeek API Key（sk-...）",
-                                        text: $deepSeekKeyInput)
+                                        text: $model.deepSeekKeyInput)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5))
                             Button("保存") {
-                                model.saveDeepSeekKey(deepSeekKeyInput)
-                                deepSeekKeyInput = ""
+                                model.saveDeepSeekKey(model.deepSeekKeyInput)
+                                model.deepSeekKeyInput = ""
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
-                            .disabled(deepSeekKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(model.deepSeekKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                             if model.deepSeekKeyConfigured {
                                 Button("清除") {
                                     model.clearDeepSeekKey()
-                                    deepSeekKeyInput = ""
+                                    model.deepSeekKeyInput = ""
                                 }
                                 .controlSize(.small)
                             }
@@ -229,7 +403,87 @@ struct PopoverDashboardView: View {
                     .padding(4)
                 }
 
-                // Section 3: System Preferences
+                // Section 3: Data Source Toggles
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Label("显示的数据源（桌面小组件同步生效）", systemImage: "square.grid.2x2")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        LazyVGrid(columns: gridColumns, spacing: 6) {
+                            ForEach(Provider.allCases) { provider in
+                                Toggle(provider.name, isOn: Binding(
+                                    get: { model.settings.isEnabled(provider) },
+                                    set: { model.setProviderEnabled(provider, $0) }
+                                ))
+                                .font(.system(size: 11.5))
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                // Section 4: Menu Bar Badge & Alerts
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Label("菜单栏显示与系统提醒", systemImage: "bell.badge")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Toggle("菜单栏显示最低剩余 % 与预警色点", isOn: Binding(
+                            get: { model.settings.showMenuBarBadge },
+                            set: { model.setShowMenuBarBadge($0) }
+                        ))
+                        .font(.system(size: 11.5))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+
+                        Toggle("低额度 / 余额不足时发送系统通知", isOn: Binding(
+                            get: { model.settings.notificationsEnabled },
+                            set: { model.setNotificationsEnabled($0) }
+                        ))
+                        .font(.system(size: 11.5))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+
+                        if model.settings.notificationsEnabled {
+                            HStack(spacing: 8) {
+                                Text("预警阈值")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                Picker("", selection: Binding(
+                                    get: { model.settings.lowQuotaThreshold },
+                                    set: { model.setLowQuotaThreshold($0) }
+                                )) {
+                                    Text("10%").tag(10)
+                                    Text("15%").tag(15)
+                                    Text("20%").tag(20)
+                                    Text("25%").tag(25)
+                                }
+                                .pickerStyle(.segmented)
+                                .controlSize(.small)
+                            }
+
+                            Toggle("限额重置恢复满额时发送提醒通知", isOn: Binding(
+                                get: { model.settings.notifyOnReset },
+                                set: { model.setNotifyOnReset($0) }
+                            ))
+                            .font(.system(size: 11.5))
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+
+                            if let note = model.notificationPermissionNote {
+                                Text(note)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                // Section 5: System Preferences
                 GroupBox {
                     HStack {
                         Toggle("开机自动在菜单栏运行（保持桌面小组件自动刷新）", isOn: Binding(
@@ -407,7 +661,7 @@ private struct AntigravityHeroCard: View {
                     HStack(spacing: 3.5) {
                         Text(primary.compactLabel)
                             .foregroundStyle(.secondary)
-                        Text("\(primary.roundedPercent)%")
+                        Text(primary.valueBadgeText)
                             .fontWeight(.semibold)
                             .monospacedDigit()
                         if let reset = primary.compactReset(now: now, observedAt: observedAt) {
@@ -429,7 +683,7 @@ private struct AntigravityHeroCard: View {
                     HStack(spacing: 3.5) {
                         Text(secondary.compactLabel)
                             .foregroundStyle(.secondary)
-                        Text("\(secondary.roundedPercent)%")
+                        Text(secondary.valueBadgeText)
                             .fontWeight(.medium)
                             .monospacedDigit()
                         if let reset = secondary.compactReset(now: now, observedAt: observedAt) {
@@ -473,6 +727,16 @@ private struct ProviderGaugeCard: View {
                 Text(provider.name)
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
                     .lineLimit(1)
+                if provider == .minimax, let creditsText = reading?.formattedCredits {
+                    Text(creditsText)
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 2)
                 if let onOpenWeb {
                     Button(action: onOpenWeb) {
@@ -502,10 +766,13 @@ private struct ProviderGaugeCard: View {
                             HStack(spacing: 3) {
                                 Text(primary.compactLabel)
                                     .foregroundStyle(.secondary)
-                                Text("\(primary.roundedPercent)%")
+                                Text(primary.valueBadgeText)
                                     .fontWeight(.semibold)
                                     .foregroundStyle(.primary)
-                                if let reset = primary.compactReset(now: now, observedAt: reading?.date) {
+                                let pReset = provider == .minimax
+                                    ? primary.detailedCompactReset(now: now, observedAt: reading?.date)
+                                    : primary.compactReset(now: now, observedAt: reading?.date)
+                                if let reset = pReset {
                                     HStack(spacing: 1.5) {
                                         Image(systemName: "clock")
                                             .font(.system(size: 7.5, weight: .semibold))
@@ -523,10 +790,13 @@ private struct ProviderGaugeCard: View {
                             HStack(spacing: 3) {
                                 Text(secondary.compactLabel)
                                     .foregroundStyle(.secondary)
-                                Text("\(secondary.roundedPercent)%")
+                                Text(secondary.valueBadgeText)
                                     .fontWeight(.medium)
                                     .foregroundStyle(.secondary)
-                                if let reset = secondary.compactReset(now: now, observedAt: reading?.date) {
+                                let sReset = provider == .minimax
+                                    ? secondary.detailedCompactReset(now: now, observedAt: reading?.date)
+                                    : secondary.compactReset(now: now, observedAt: reading?.date)
+                                if let reset = sReset {
                                     HStack(spacing: 1.5) {
                                         Image(systemName: "clock")
                                             .font(.system(size: 7.5, weight: .semibold))
@@ -543,7 +813,7 @@ private struct ProviderGaugeCard: View {
                         } else {
                             QuotaMetricPill(
                                 label: primary.shortDisplayLabel,
-                                value: "\(primary.roundedPercent)%",
+                                value: primary.valueBadgeText,
                                 tint: .primary
                             )
                             if let reset = primary.fullReset(now: now, observedAt: reading?.date) {
@@ -583,7 +853,7 @@ private struct ProviderGaugeCard: View {
     private var statusHint: String {
         if let reading {
             switch reading.status {
-            case .loginRequired: return "请先登录网页"
+            case .loginRequired: return provider.isLocalCLI ? "CLI 未登录（后台已暂停）" : "请先登录网页"
             case .error: return "读取失败"
             case .unavailable: return "暂无额度数据"
             case .ok: return ""

@@ -19,7 +19,7 @@
   const usedWords = "used|consumed|usage rate|已使用|已消耗|已用|已耗|使用率|消耗率|使用了|消耗了|使用量|已使用量";
   const timeWords = /^(?:(?:reset(?:s)?|refresh(?:es)?)(?:\s+(?:on|at|in))?|(?:重置|刷新|恢复)时间|(?:重置|刷新|恢复)(?:于|在|將於|将于)?|(?:重新整理|重設)(?:時間)?|将于|將於|预计|預計)\s*[:：]?\s*/i;
   const timeSuffix = /\s*(?:后|後)?\s*(?:重置|刷新|恢复|重設|重新整理)\s*$/i;
-  const safeTime = /^(?:[0-9\s:.,/()+-]|(?:a\.?m\.?|p\.?m\.?|utc|gmt|today|tomorrow|next|at|in|on|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|[dhms])\b|[年月日号號周週星期一二三四五六七天个個小時分秒点點凌晨早上中午下午晚上今明后後])/i;
+  const safeTime = /^(?:[0-9\s:.,/()+-]|(?:a\.?m\.?|p\.?m\.?|utc|gmt|today|tomorrow|next|at|in|on|days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|[dhms])\b|[年月日号號周週星期一二三四五六七天个個小时小時分钟分鐘分秒点點凌晨早上中午下午晚上今明后後])/i;
   const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
   const balanceHeadingPattern = /^(?:(?:api|total|prepaid|organization|account)\s+)?(?:credit\s+balance|available\s+credit(?:s)?|remaining\s+(?:credit|balance)|pay\s+as\s+you\s+go\s+balance|信用(?:额度)?余额|可用(?:信用)?余额|剩余余额|账户余额)\b/i;
@@ -49,19 +49,63 @@
     return undefined;
   }
 
-  function quotaFrom(line) {
-    if (!line || line.length > 140 || /^(?:额度|配额|用量|已用|剩余)?(?:约|近|不到|高于|低于)|[<>≤≥＜＞]/.test(line)) return undefined;
+  function quotaFromSegment(segment) {
+    if (!segment) return undefined;
     const percentage = "(\\d{1,3}(?:[.,]\\d{1,3})?)\\s*%";
     for (const [words, isRemaining] of [[remainingWords, true], [usedWords, false]]) {
       const bySuffix = new RegExp("^" + percentage + "\\s*(?:of\\s+(?:your\\s+)?[\\w\\s-]{1,35}?\\s+)?(?:" + words + ")[。.]?$", "i");
       const byPrefix = new RegExp("^(?:you(?:'ve| have)\\s+)?(?:" + words + ")\\s*[:：]?\\s*" + percentage + "(?:\\s*(?:of|的)\\b[^\\n]{0,35})?[。.]?$", "i");
-      const match = line.match(byPrefix) || line.match(bySuffix);
+      const match = segment.match(byPrefix) || segment.match(bySuffix);
       if (!match) continue;
       const percent = Number(match[1].replace(",", "."));
       if (!Number.isFinite(percent) || percent > 100) return undefined;
       return Math.round((isRemaining ? percent : 100 - percent) * 1000) / 1000;
     }
     return undefined;
+  }
+
+  function quotaFrom(line) {
+    if (!line || line.length > 140 || /^(?:额度|配额|用量|已用|剩余)?(?:约|近|不到|高于|低于)|[<>≤≥＜＞]/.test(line)) return undefined;
+    const direct = quotaFromSegment(line);
+    if (direct !== undefined) return direct;
+    if (!/[·•|｜/／,，;；]/.test(line)) return undefined;
+    const values = line
+      .split(/[·•|｜/／,，;；]+/)
+      .map(part => quotaFromSegment(part.trim()))
+      .filter(value => value !== undefined);
+    if (!values.length) return undefined;
+    const first = values[0];
+    return values.every(value => Math.abs(value - first) <= 0.15) ? first : undefined;
+  }
+
+  function isUnlimitedLine(line) {
+    if (!line || line.length > 80) return false;
+    const pattern = /^(?:无限制|无上限|unlimited|no limit)$/i;
+    if (pattern.test(line)) return true;
+    return line.split(/[·•|｜/／,，;；]+/).some(part => pattern.test(part.trim()));
+  }
+
+  function relativeDurationMs(resetText) {
+    if (!resetText || !/[后後]/.test(resetText)) return undefined;
+    const tokenPattern = /(\d+)\s*(天|小时|小時|时|時|分钟|分鐘|分|秒)/g;
+    let totalSeconds = 0;
+    let match;
+    while ((match = tokenPattern.exec(resetText)) !== null) {
+      const value = Number(match[1]);
+      if (!Number.isFinite(value)) continue;
+      switch (match[2]) {
+        case "天": totalSeconds += value * 86_400; break;
+        case "小时":
+        case "小時":
+        case "时":
+        case "時": totalSeconds += value * 3_600; break;
+        case "分钟":
+        case "分鐘":
+        case "分": totalSeconds += value * 60; break;
+        case "秒": totalSeconds += value; break;
+      }
+    }
+    return totalSeconds > 0 ? totalSeconds * 1000 : undefined;
   }
 
   function resetFrom(line) {
@@ -90,6 +134,7 @@
       .replace(/(\d)\s*(?:hours?|hrs?|h)\b/gi, "$1小时")
       .replace(/(\d)\s*(?:minutes?|mins?|m)\b/gi, "$1分")
       .replace(/(\d)\s*(?:seconds?|secs?|s)\b/gi, "$1秒")
+      .replace(/分[钟鐘]/g, "分").replaceAll("小時", "小时")
       .replaceAll("時", "时").replaceAll("週", "周").replaceAll("號", "日").replaceAll("後", "后")
       .replaceAll("号", "日").trim();
     const relative = /\bin\b/i.test(prefix?.[0] || "") || /[后後]/.test(suffix?.[0] || "");
@@ -97,7 +142,7 @@
     return /^[0-9 APMamp年月日周今天明后星期一二三四五六七八九十小时秒分:./+,\-\s]{1,55}$/.test(display) ? display : undefined;
   }
 
-  function mergeWindow(map, label, remaining, resetText) {
+  function mergeWindow(map, label, remaining, resetText, unlimited = false) {
     const previous = map.get(label);
     if (previous === null || (previous && Math.abs(previous.remaining - remaining) > 0.15)) {
       map.set(label, null);
@@ -105,6 +150,7 @@
     }
     const entry = { label, remaining };
     if (resetText || previous?.resetText) entry.resetText = resetText || previous.resetText;
+    if (unlimited || previous?.unlimited) entry.unlimited = true;
     map.set(label, entry);
   }
 
@@ -115,12 +161,13 @@
       const heading = matchLabel(lines[index]);
       if (!heading) continue;
       const detail = [heading.suffix];
-      for (let next = index + 1; next <= index + 6 && next < lines.length; next += 1) {
+      for (let next = index + 1; next <= index + 10 && next < lines.length; next += 1) {
         if (matchLabel(lines[next])) break;
         detail.push(lines[next]);
       }
       let remaining;
       let resetText;
+      let unlimited = false;
       for (let item = 0; item < detail.length; item += 1) {
         const line = detail[item];
         remaining ??= quotaFrom(line);
@@ -133,8 +180,12 @@
           if (reset) resetText = resetFrom(line.slice(reset.index));
         }
       }
+      if (remaining === undefined && detail.some(isUnlimitedLine)) {
+        remaining = 100;
+        unlimited = true;
+      }
       if (remaining === undefined) continue;
-      mergeWindow(windows, heading.label, remaining, resetText);
+      mergeWindow(windows, heading.label, remaining, resetText, unlimited);
     }
 
     for (const line of lines) {
@@ -185,6 +236,55 @@
         return undefined;
       }
       found = parsed;
+    }
+    return found;
+  }
+
+  function parseMiniMaxCredits(text) {
+    const headingPattern = /^(?:积分余额|可用积分|剩余积分|credits?\s+balance)(?=$|[\s:：·—–-])/i;
+    const stopPattern = /^(?:积分自动消耗|视频\s*[&与和]\s*图片|订阅配额|账单|可用额度|MiniMax\s*订阅|auto[- ]?)/i;
+    const primaryLinePattern = /^(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)(?:\s*(?:积分|credits?))?(?:\s+赠送积分.*)?$/i;
+    const grantedPattern = /(?:赠送积分|bonus\s+credits?|granted\s+credits?)\s*[:：]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)/i;
+
+    const lines = normalize(text).split("\n").map(line => line.trim()).filter(Boolean);
+    let found;
+    for (let index = 0; index < lines.length; index += 1) {
+      const heading = lines[index].match(headingPattern);
+      if (!heading) continue;
+      const suffix = lines[index].slice(heading[0].length).replace(/^[\s:：·—–-]+/, "").trim();
+      const candidates = [suffix];
+      for (let next = index + 1; next <= index + 6 && next < lines.length; next += 1) {
+        if (stopPattern.test(lines[next])) break;
+        candidates.push(lines[next]);
+      }
+
+      let credits;
+      let grantedCredits;
+      for (const candidate of candidates) {
+        if (!candidate) continue;
+        const grantedMatch = candidate.match(grantedPattern);
+        if (grantedMatch) {
+          const val = Number(grantedMatch[1].replaceAll(",", ""));
+          if (Number.isFinite(val) && val >= 0 && val <= 1_000_000_000) {
+            grantedCredits ??= Math.round(val * 100) / 100;
+          }
+        }
+        if (/^(?:赠送积分|bonus\s+credits?|granted\s+credits?)/i.test(candidate)) continue;
+        if (credits === undefined) {
+          const match = candidate.match(primaryLinePattern);
+          if (match) {
+            const val = Number(match[1].replaceAll(",", ""));
+            if (Number.isFinite(val) && val >= 0 && val <= 1_000_000_000) {
+              credits = Math.round(val * 100) / 100;
+            }
+          }
+        }
+      }
+      if (credits === undefined) continue;
+      if (found && Math.abs(found.credits - credits) > 0.01) {
+        return undefined;
+      }
+      found = { credits, ...(grantedCredits !== undefined ? { grantedCredits } : {}) };
     }
     return found;
   }
@@ -272,10 +372,10 @@
           const title = normalize(element.innerText || element.textContent || "");
           if (!title || title.length > 55 || !matchLabel(title)) continue;
           let card = element;
-          for (let depth = 0; card && depth < 5; depth += 1, card = card.parentElement) {
+          for (let depth = 0; card && depth < 6; depth += 1, card = card.parentElement) {
             if (card.matches?.("body, html, nav, header, aside, footer")) break;
             const text = (card.innerText || card.textContent || "").trim();
-            if (text.length > 320) break;
+            if (text.length > 500) break;
             if (parse(text).length) {
               cards.add(text);
               break;
@@ -343,7 +443,9 @@
       }
     }
 
-    const snapshot = (status, windows = []) => ({ provider, observedAt: new Date().toISOString(), status, windows });
+    const snapshot = (status, windows = [], observedAt = new Date().toISOString(), extra = {}) => ({
+      provider, observedAt, status, windows, ...extra,
+    });
     try {
       let windows = [];
       for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -353,14 +455,31 @@
         if (provider === "minimax" && windows.length > 0 && attempt >= 2) break;
         if (attempt < maxAttempts - 1) await new Promise(resolve => setTimeout(resolve, intervalMs));
       }
-      if (windows.length) return snapshot("ok", windows);
+      if (windows.length) {
+        const nowMs = Date.now();
+        const enriched = windows.map(w => {
+          if (!w.resetAt && w.resetText) {
+            const dur = relativeDurationMs(w.resetText);
+            if (dur) return { ...w, resetAt: new Date(nowMs + dur).toISOString() };
+          }
+          return w;
+        });
+        let extra = {};
+        if (provider === "minimax") {
+          const mainText = document.querySelector?.("main, [role=main]")?.innerText || "";
+          const bodyText = document.body?.innerText || "";
+          const creditsInfo = parseMiniMaxCredits(mainText) || (bodyText ? parseMiniMaxCredits(bodyText) : undefined);
+          if (creditsInfo) extra = creditsInfo;
+        }
+        return snapshot("ok", enriched, new Date(nowMs).toISOString(), extra);
+      }
       return snapshot(needsLogin(document) ? "loginRequired" : "unavailable");
     } catch {
       return snapshot("error");
     }
   }
 
-  const exported = { parse, parseOpenAIBalance, providerFor, readPage, readWindows, extractProgressBars };
+  const exported = { parse, parseOpenAIBalance, parseMiniMaxCredits, providerFor, readPage, readWindows, extractProgressBars };
 
   if (typeof module === "object" && typeof document === "undefined") {
     module.exports = exported;

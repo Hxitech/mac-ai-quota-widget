@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WidgetKit
 
@@ -8,11 +9,14 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var contextMenu: NSMenu?
+    private var statusCancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupPopover()
         installStatusItem()
         model.start()
+        observeStatusUpdates()
+        updateStatusItem()
         // Show the popover once on initial launch so the user sees live status right away.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
             self?.showPopover()
@@ -33,7 +37,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private func handleDeepLink(_ url: URL) {
         switch url.host {
         case "refresh":
-            model.refresh()
+            model.refresh(userInitiated: true)
         case "open":
             let raw = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             if let provider = Provider(rawValue: raw), let webURL = provider.webURL {
@@ -88,6 +92,48 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         let menu = NSMenu()
         menu.delegate = self
         contextMenu = menu
+    }
+
+    private func observeStatusUpdates() {
+        Publishers.CombineLatest4(model.$readings, model.$balances, model.$settings, model.$pausedCLIProviders)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.updateStatusItem()
+            }
+            .store(in: &statusCancellables)
+    }
+
+    private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let summary = model.menuBarSummary
+        button.toolTip = summary.tooltip
+
+        guard model.settings.showMenuBarBadge, let lowest = summary.lowestPercent else {
+            button.attributedTitle = NSAttributedString(string: "")
+            button.title = ""
+            button.imagePosition = .imageOnly
+            return
+        }
+
+        let attr = NSMutableAttributedString(string: " ")
+        attr.append(NSAttributedString(
+            string: "●",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 7.5),
+                .foregroundColor: summary.severity.nsColor,
+                .baselineOffset: 1.0
+            ]
+        ))
+        let textColor: NSColor = summary.severity == .normal ? .labelColor : summary.severity.nsColor
+        attr.append(NSAttributedString(
+            string: " \(lowest)%",
+            attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold),
+                .foregroundColor: textColor
+            ]
+        ))
+        button.imagePosition = .imageLeading
+        button.attributedTitle = attr
     }
 
     @objc private func handleStatusBarClick(_ sender: NSStatusBarButton) {
@@ -146,7 +192,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     }
 
     @objc private func openDashboard() { showPopover() }
-    @objc private func refreshNow() { model.refresh() }
+    @objc private func refreshNow() { model.refresh(userInitiated: true) }
     @objc private func openGeminiWeb() { model.openProviderPage(.gemini) }
     @objc private func openMiniMaxWeb() { model.openProviderPage(.minimax) }
     @objc private func openOpenAIBilling() { model.openBalancePage(.openai) }

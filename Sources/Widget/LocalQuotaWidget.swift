@@ -5,16 +5,17 @@ struct QuotaTimelineEntry: TimelineEntry {
     let date: Date
     let readings: [Provider: QuotaReading]
     let balances: [BalanceProvider: BalanceReading]
+    let settings: PanelSettings
     let isPlaceholder: Bool
 
     var latestUpdateDate: Date? {
-        let qDates = readings.values.compactMap(\.date)
+        let qDates = settings.activeProviders.compactMap { readings[$0]?.date }
         let bDates = balances.values.compactMap(\.date)
         return (qDates + bDates).max()
     }
 
     var connectedCount: Int {
-        Provider.allCases.filter { readings[$0]?.status == .ok }.count
+        settings.activeProviders.filter { readings[$0]?.status == .ok }.count
     }
 
     static func sample(at date: Date = .now) -> QuotaTimelineEntry {
@@ -52,9 +53,11 @@ struct QuotaTimelineEntry: TimelineEntry {
                 .minimax: QuotaReading(
                     provider: .minimax, observedAt: iso, status: .ok,
                     windows: [
-                        QuotaWindow(label: "5 小时", remaining: 86, resetAt: soon, resetText: nil)
+                        QuotaWindow(label: "5 小时", remaining: 86, resetAt: soon, resetText: nil),
+                        QuotaWindow(label: "每周", remaining: 100, resetAt: week, resetText: nil, unlimited: true)
                     ],
-                    detail: nil
+                    detail: nil,
+                    credits: 18493
                 )
             ],
             balances: [
@@ -67,6 +70,7 @@ struct QuotaTimelineEntry: TimelineEntry {
                     currency: "USD", amount: 24.60, grantedAmount: nil, toppedUpAmount: nil, detail: nil
                 )
             ],
+            settings: .default,
             isPlaceholder: true
         )
     }
@@ -80,10 +84,11 @@ struct QuotaTimelineProvider: TimelineProvider {
     func getSnapshot(in context: Context, completion: @escaping (QuotaTimelineEntry) -> Void) {
         let real = ReadingsStore.default.readAll()
         let balances = ReadingsStore.default.readAllBalances()
+        let settings = PanelSettingsStore.default.load()
         if context.isPreview && real.isEmpty && balances.isEmpty {
             completion(.sample())
         } else {
-            completion(QuotaTimelineEntry(date: .now, readings: real, balances: balances, isPlaceholder: false))
+            completion(QuotaTimelineEntry(date: .now, readings: real, balances: balances, settings: settings, isPlaceholder: false))
         }
     }
 
@@ -91,7 +96,8 @@ struct QuotaTimelineProvider: TimelineProvider {
         let now = Date()
         let real = ReadingsStore.default.readAll()
         let balances = ReadingsStore.default.readAllBalances()
-        let entry = QuotaTimelineEntry(date: now, readings: real, balances: balances, isPlaceholder: false)
+        let settings = PanelSettingsStore.default.load()
+        let entry = QuotaTimelineEntry(date: now, readings: real, balances: balances, settings: settings, isPlaceholder: false)
         let next = Calendar.current.date(byAdding: .minute, value: 5, to: now) ?? now.addingTimeInterval(300)
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -249,7 +255,7 @@ struct QuotaDashboardWidgetView: View {
     // MARK: Small (2x2 Core Rings with Explicit Window Reset)
 
     private var smallGrid: some View {
-        let core: [Provider] = [.antigravity, .gemini, .codex, .minimax]
+        let core = entry.settings.activeProviders
         let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
         return VStack(spacing: 4) {
             HStack {
@@ -329,7 +335,7 @@ struct QuotaDashboardWidgetView: View {
             }
 
             HStack(spacing: 5) {
-                ForEach(Provider.allCases) { provider in
+                ForEach(entry.settings.activeProviders) { provider in
                     mediumRingColumn(provider)
                 }
             }
@@ -380,7 +386,7 @@ struct QuotaDashboardWidgetView: View {
 
                         if let secondary {
                             HStack(spacing: 2) {
-                                Text("\(secondary.compactLabel)\(secondary.roundedPercent)%")
+                                Text("\(secondary.compactLabel)\(secondary.compactValueText)")
                                     .foregroundStyle(.secondary)
                                 if let secondaryReset {
                                     Text(secondaryReset)
@@ -418,6 +424,7 @@ struct QuotaDashboardWidgetView: View {
             GridItem(.flexible(), spacing: 9),
             GridItem(.flexible(), spacing: 9)
         ]
+        let rest = [Provider.gemini, .codex, .minimax].filter { entry.settings.isEnabled($0) }
 
         return VStack(spacing: 8) {
             HStack(spacing: 6) {
@@ -426,7 +433,7 @@ struct QuotaDashboardWidgetView: View {
                     .foregroundStyle(.secondary)
                 Text("AI 额度仪表盘")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                Text("\(entry.connectedCount)/\(Provider.allCases.count)")
+                Text("\(entry.connectedCount)/\(entry.settings.activeProviders.count)")
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
@@ -448,16 +455,34 @@ struct QuotaDashboardWidgetView: View {
                 }
             }
 
-            largeAntigravityCard
-
-            LazyVGrid(columns: gridColumns, spacing: 9) {
-                ForEach([Provider.gemini, .codex]) { provider in
-                    largeProviderCard(provider)
-                }
+            if entry.settings.isEnabled(.antigravity) {
+                largeAntigravityCard
             }
 
-            largeProviderCard(.minimax)
+            if rest.count == 3 {
+                LazyVGrid(columns: gridColumns, spacing: 9) {
+                    ForEach([Provider.gemini, .codex]) { provider in
+                        largeProviderCard(provider)
+                    }
+                }
+
+                largeProviderCard(.minimax)
+                    .frame(maxHeight: .infinity)
+            } else if rest.count == 2 {
+                LazyVGrid(columns: gridColumns, spacing: 9) {
+                    ForEach(rest) { provider in
+                        largeProviderCard(provider)
+                    }
+                }
                 .frame(maxHeight: .infinity)
+            } else if rest.count == 1, let single = rest.first {
+                largeProviderCard(single)
+                    .frame(maxHeight: .infinity)
+            }
+
+            if !entry.settings.isEnabled(.antigravity) || rest.isEmpty {
+                Spacer(minLength: 0)
+            }
 
             WidgetBalanceBar(balances: entry.balances, now: entry.date, compact: false)
         }
@@ -571,6 +596,16 @@ struct QuotaDashboardWidgetView: View {
                         .font(.system(size: 11, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                    if provider == .minimax, let creditsText = reading?.formattedCredits {
+                        Text(creditsText)
+                            .font(.system(size: 9, weight: .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(Color.orange.opacity(0.13), in: Capsule())
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 2)
                     if provider.webURL != nil && primary == nil {
                         Image(systemName: "arrow.up.right")
@@ -594,15 +629,15 @@ struct QuotaDashboardWidgetView: View {
                     VStack(alignment: .leading, spacing: 2.5) {
                         if let primary {
                             if let secondary {
-                                windowLine(primary, observedAt: reading?.date, emphasize: true)
-                                windowLine(secondary, observedAt: reading?.date, emphasize: false)
+                                windowLine(primary, observedAt: reading?.date, emphasize: true, detailed: provider == .minimax)
+                                windowLine(secondary, observedAt: reading?.date, emphasize: false, detailed: provider == .minimax)
                             } else {
                                 QuotaMetricPill(
                                     label: primary.shortDisplayLabel,
-                                    value: "\(primary.roundedPercent)%",
+                                    value: primary.valueBadgeText,
                                     tint: .primary
                                 )
-                                if let reset = primary.compactReset(now: entry.date, observedAt: reading?.date) {
+                                if let reset = primary.detailedCompactReset(now: entry.date, observedAt: reading?.date) {
                                     ResetBadge(text: "\(reset) 重置", fontSize: 8.3)
                                 } else {
                                     Text("满额未计时")
@@ -631,12 +666,14 @@ struct QuotaDashboardWidgetView: View {
         }
     }
 
-    private func windowLine(_ window: QuotaWindow, observedAt: Date?, emphasize: Bool) -> some View {
-        let reset = window.compactReset(now: entry.date, observedAt: observedAt)
+    private func windowLine(_ window: QuotaWindow, observedAt: Date?, emphasize: Bool, detailed: Bool = false) -> some View {
+        let reset = detailed
+            ? window.detailedCompactReset(now: entry.date, observedAt: observedAt)
+            : window.compactReset(now: entry.date, observedAt: observedAt)
         return HStack(spacing: 3) {
             Text(window.compactLabel)
                 .foregroundStyle(.secondary)
-            Text("\(window.roundedPercent)%")
+            Text(window.valueBadgeText)
                 .fontWeight(emphasize ? .semibold : .medium)
                 .foregroundStyle(emphasize ? .primary : .secondary)
             if let reset {

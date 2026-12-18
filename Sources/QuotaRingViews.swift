@@ -114,20 +114,26 @@ struct ConcentricQuotaRing: View {
                         .rotationEffect(.degrees(-90))
                 }
 
-                // Centered crisp rounded percentage
-                HStack(alignment: .firstTextBaseline, spacing: 0.5) {
-                    Text("\(primary.roundedPercent)")
-                        .font(.system(size: centerFontSize, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                    if size >= 52 {
-                        Text("%")
-                            .font(.system(size: max(8, centerFontSize * 0.52), weight: .semibold, design: .rounded))
-                            .foregroundStyle(.secondary)
+                // Centered crisp rounded percentage (or infinity symbol when unlimited)
+                if primary.isUnlimited {
+                    Text("∞")
+                        .font(.system(size: centerFontSize * 1.15, weight: .bold, design: .rounded))
+                        .padding(.horizontal, outerLineWidth + (showInnerRing && secondary != nil ? innerLineWidth + 5 : 3))
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: 0.5) {
+                        Text("\(primary.roundedPercent)")
+                            .font(.system(size: centerFontSize, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                        if size >= 52 {
+                            Text("%")
+                                .font(.system(size: max(8, centerFontSize * 0.52), weight: .semibold, design: .rounded))
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .minimumScaleFactor(0.65)
+                    .lineLimit(1)
+                    .padding(.horizontal, outerLineWidth + (showInnerRing && secondary != nil ? innerLineWidth + 5 : 3))
                 }
-                .minimumScaleFactor(0.65)
-                .lineLimit(1)
-                .padding(.horizontal, outerLineWidth + (showInnerRing && secondary != nil ? innerLineWidth + 5 : 3))
             } else {
                 // Unconnected / awaiting state: subtle dashed ring + muted provider icon
                 Circle()
@@ -168,5 +174,97 @@ struct QuotaMetricPill: View {
         }
         .font(.system(size: 9.5, design: .rounded))
         .lineLimit(1)
+    }
+}
+
+struct QuotaSparklineSeries {
+    let label: String
+    let color: Color
+    let points: [HistoryPoint]
+}
+
+struct QuotaSparklineView: View {
+    let series: [QuotaSparklineSeries]
+    let since: Date
+    let now: Date
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(geo.size.width, 1)
+            let height = max(geo.size.height, 1)
+            let padY: CGFloat = 4
+            let plotHeight = max(height - padY * 2, 1)
+            let span = max(now.timeIntervalSince(since), 3600)
+            let startTs = since.timeIntervalSince1970
+
+            ZStack {
+                ForEach([0.0, 0.5, 1.0], id: \.self) { level in
+                    let y = padY + (1 - level) * plotHeight
+                    Path { p in
+                        p.move(to: CGPoint(x: 0, y: y))
+                        p.addLine(to: CGPoint(x: width, y: y))
+                    }
+                    .stroke(Color.primary.opacity(0.08), style: StrokeStyle(lineWidth: 0.7, dash: [3, 3]))
+                }
+
+                ForEach(Array(series.enumerated()), id: \.offset) { idx, item in
+                    let coords = mappedPoints(item.points, startTs: startTs, span: span, width: width, padY: padY, plotHeight: plotHeight)
+                    if coords.count >= 2 {
+                        if idx == 0 {
+                            Path { path in
+                                path.move(to: CGPoint(x: coords[0].x, y: padY + plotHeight))
+                                for pt in coords { path.addLine(to: pt) }
+                                path.addLine(to: CGPoint(x: coords[coords.count - 1].x, y: padY + plotHeight))
+                                path.closeSubpath()
+                            }
+                            .fill(
+                                LinearGradient(
+                                    colors: [item.color.opacity(0.22), item.color.opacity(0.01)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                        }
+                        Path { path in
+                            path.move(to: coords[0])
+                            for pt in coords.dropFirst() { path.addLine(to: pt) }
+                        }
+                        .stroke(item.color, style: StrokeStyle(lineWidth: idx == 0 ? 1.8 : 1.3, lineCap: .round, lineJoin: .round))
+                    } else if let single = coords.first {
+                        Path { path in
+                            path.move(to: CGPoint(x: 0, y: single.y))
+                            path.addLine(to: CGPoint(x: width, y: single.y))
+                        }
+                        .stroke(item.color.opacity(0.35), style: StrokeStyle(lineWidth: 1.1, dash: [3, 3]))
+                    }
+
+                    if let last = coords.last {
+                        Circle()
+                            .fill(item.color)
+                            .frame(width: idx == 0 ? 5.5 : 4.5, height: idx == 0 ? 5.5 : 4.5)
+                            .position(x: min(max(last.x, 3), width - 3), y: last.y)
+                    }
+                }
+            }
+        }
+        .frame(height: 54)
+    }
+
+    private func mappedPoints(
+        _ points: [HistoryPoint],
+        startTs: TimeInterval,
+        span: TimeInterval,
+        width: CGFloat,
+        padY: CGFloat,
+        plotHeight: CGFloat
+    ) -> [CGPoint] {
+        points.map { point in
+            let xRatio = min(max((point.timestamp - startTs) / span, 0), 1)
+            let yRatio = min(max(point.remaining / 100.0, 0), 1)
+            return CGPoint(
+                x: xRatio * width,
+                y: padY + (1 - yRatio) * plotHeight
+            )
+        }
     }
 }

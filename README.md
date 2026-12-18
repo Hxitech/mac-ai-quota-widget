@@ -8,7 +8,7 @@
 - **Antigravity**：Gemini 编程额度（5 小时 + 每周）与 Claude/GPT 编程额度（通过本机已签名的官方 `agy` CLI 读取）
 - **Codex**：ChatGPT / Codex 客户端限额（通过本机已签名的官方 `codex app-server` 读取）
 - **Gemini 网页版**：`gemini.google.com/usage` 的 5 小时与每周对话限额（通过配套 Chrome 扩展读取）
-- **MiniMax**：`platform.minimax.cn/console/usage` 用量限额（通过配套 Chrome 扩展读取）
+- **MiniMax**：`platform.minimax.cn/console/usage` 订阅配额（`5h 限额`、`周限额/无限制`、本机时间重置换算）与 **积分余额**（通过配套 Chrome 扩展读取）
 
 ### 2. API 剩余余额（底部紧凑余额栏）
 - **DeepSeek API**：调用官方 `GET https://api.deepseek.com/user/balance`（不消耗 token，API Key 仅保存在本机 macOS 钥匙串）
@@ -20,6 +20,12 @@
   - **大号**：顶部 Antigravity 双环 Hero 卡（Gemini + Claude/GPT）+ 下方服务卡片网格 + 底部 API 余额栏
   - **小号**：2×2 四环紧凑总览
 - **Gemini 双额度（小号）**：并排对比 Antigravity 编程额度与 Gemini 网页版对话额度
+
+### 3. 菜单栏实时监控、提醒与 7 天趋势
+- **菜单栏实时角标**：可选在菜单栏图标旁显示所有启用服务中的**最低剩余百分比**与绿/黄/红预警色点，悬停 Tooltip 查看全部概要
+- **低额度 & 限额重置通知**：剩余额度低于自定义阈值（10%～25%）、API 余额偏低，或限额重置恢复满额时发送 macOS 系统通知（按周期去重，不刷屏）
+- **数据源开关与 CLI 防打扰**：设置页支持单独开关显示的服务（桌面小组件同步生效）；本地 CLI 未登录或授权超时时自动暂停后台轮询，避免反复弹出登录框
+- **7 天消耗趋势小折线**：自动按节流策略在本地记录近 7 天额度采样（`history.jsonl`，权限 `0600`），点击菜单栏面板顶部折线图标即可查看趋势曲线
 
 ---
 
@@ -58,7 +64,7 @@
 
 ### 环境要求
 - macOS 14.0（Sonoma）及以上（已验证 macOS 14 / 15 / 26 / 27，Apple Silicon 与 Intel 均适用）
-- Xcode（或 Command Line Tools；**桌面小组件需要免费 Apple ID 生成一张本机 `Apple Development` 证书**）
+- Xcode 或 Command Line Tools（已兼容仅安装 Command Line Tools 的 macOS 14–27+；**桌面小组件需要免费 Apple ID 生成一张本机 `Apple Development` 证书**）
 - Python 3（macOS 自带 `/usr/bin/python3`）
 - Google Chrome（用于 Gemini 网页版、MiniMax 与 OpenAI Billing 同步）
 
