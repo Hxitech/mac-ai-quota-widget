@@ -4,6 +4,7 @@ const alarmName = "localQuotaAutoSync";
 const settingsKey = "syncSettings";
 const readingsKey = "lastReadings";
 const nativeHost = "com.localquotapanel.bridge";
+const CURRENT_SETTINGS_VERSION = 2;
 
 const PROVIDERS = {
   gemini: {
@@ -33,9 +34,16 @@ const DEFAULT_SETTINGS = {
   autoSyncGemini: true,
   autoSyncMiniMax: false,
   autoSyncOpenAI: false,
-  backgroundTab: true,
-  intervalMinutes: 5,
+  backgroundTab: false,
+  intervalMinutes: 15,
+  settingsVersion: CURRENT_SETTINGS_VERSION,
 };
+
+function normalizeInterval(value) {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n) || n < 5) return 15;
+  return Math.min(180, n);
+}
 
 function providerForUrl(url) {
   try {
@@ -63,12 +71,38 @@ function createSyncManager(api, wait = ms => new Promise(resolve => setTimeout(r
   const pendingWaiters = new Map();
 
   async function getSettings() {
-    const stored = (await local.get(settingsKey))[settingsKey] || {};
-    return { ...DEFAULT_SETTINGS, ...stored };
+    const stored = (await local.get(settingsKey))[settingsKey];
+    if (!stored || typeof stored !== "object") {
+      return { ...DEFAULT_SETTINGS };
+    }
+    if ((stored.settingsVersion || 1) < CURRENT_SETTINGS_VERSION) {
+      const migrated = {
+        ...DEFAULT_SETTINGS,
+        ...stored,
+        // Disable disruptive unsolicited background tab creation on upgrade from v1 defaults.
+        backgroundTab: false,
+        intervalMinutes: Math.max(15, normalizeInterval(stored.intervalMinutes)),
+        settingsVersion: CURRENT_SETTINGS_VERSION,
+      };
+      await local.set({ [settingsKey]: migrated });
+      return migrated;
+    }
+    return {
+      ...DEFAULT_SETTINGS,
+      ...stored,
+      intervalMinutes: normalizeInterval(stored.intervalMinutes),
+      settingsVersion: CURRENT_SETTINGS_VERSION,
+    };
   }
 
   async function saveSettings(patch) {
-    const merged = { ...(await getSettings()), ...patch };
+    const current = await getSettings();
+    const merged = {
+      ...current,
+      ...patch,
+      settingsVersion: CURRENT_SETTINGS_VERSION,
+    };
+    merged.intervalMinutes = normalizeInterval(merged.intervalMinutes);
     await local.set({ [settingsKey]: merged });
     await configureAlarm(merged);
     return merged;
@@ -117,7 +151,7 @@ function createSyncManager(api, wait = ms => new Promise(resolve => setTimeout(r
       await api.alarms.clear(alarmName);
       return;
     }
-    const minutes = Math.max(2, Number(settings.intervalMinutes) || 5);
+    const minutes = normalizeInterval(settings.intervalMinutes);
     await api.alarms.create(alarmName, { delayInMinutes: minutes, periodInMinutes: minutes });
   }
 
@@ -129,6 +163,19 @@ function createSyncManager(api, wait = ms => new Promise(resolve => setTimeout(r
       return tabs.find(t => providerForUrl(t.url)?.id === providerId);
     } catch {
       return undefined;
+    }
+  }
+
+  async function findVisibleNormalWindow() {
+    if (!api.windows?.getAll) return { available: true, windowId: undefined };
+    try {
+      const windows = await api.windows.getAll({ windowTypes: ["normal"] });
+      const visible = windows.filter(w => w.state !== "minimized");
+      if (!visible.length) return { available: false, windowId: undefined };
+      const chosen = visible.find(w => w.focused) || visible[0];
+      return { available: true, windowId: chosen.id };
+    } catch {
+      return { available: false, windowId: undefined };
     }
   }
 
@@ -171,7 +218,7 @@ function createSyncManager(api, wait = ms => new Promise(resolve => setTimeout(r
     }
   }
 
-  async function syncProvider(providerId, { allowBackgroundTab = true, reloadExisting = true } = {}) {
+  async function syncProvider(providerId, { allowBackgroundTab = false, reloadExisting = true, fromUserAction = false } = {}) {
     if (!PROVIDERS[providerId]) return { status: "error", delivered: false };
     if (inFlight.has(providerId)) return inFlight.get(providerId);
 
@@ -195,12 +242,24 @@ function createSyncManager(api, wait = ms => new Promise(resolve => setTimeout(r
         return { status: "noTab", delivered: false };
       }
 
+      // Guard against waking/stealing focus when Chrome has no open normal window during scheduled alarms.
+      let targetWindowId;
+      if (!fromUserAction) {
+        const win = await findVisibleNormalWindow();
+        if (!win.available) {
+          return { status: "skippedNoWindow", delivered: false };
+        }
+        targetWindowId = win.windowId;
+      }
+
       let tempTab;
       try {
         const receivedPromise = new Promise(resolve => {
           pendingWaiters.set(providerId, resolve);
         });
-        tempTab = await api.tabs.create({ url: PROVIDERS[providerId].url, active: false });
+        const createOpts = { url: PROVIDERS[providerId].url, active: false };
+        if (targetWindowId !== undefined) createOpts.windowId = targetWindowId;
+        tempTab = await api.tabs.create(createOpts);
         const loaded = await waitForTabComplete(tempTab.id, 24);
         if (!loaded) {
           return publish(emptyPayload(providerId, "error"));
@@ -246,6 +305,7 @@ function createSyncManager(api, wait = ms => new Promise(resolve => setTimeout(r
       await syncProvider(providerId, {
         allowBackgroundTab: Boolean(settings.backgroundTab),
         reloadExisting: true,
+        fromUserAction: false,
       });
     }
   }
@@ -259,7 +319,7 @@ function createSyncManager(api, wait = ms => new Promise(resolve => setTimeout(r
 }
 
 if (typeof module === "object") {
-  module.exports = { createSyncManager, providerForUrl, alarmName, PROVIDERS, DEFAULT_SETTINGS };
+  module.exports = { createSyncManager, providerForUrl, alarmName, PROVIDERS, DEFAULT_SETTINGS, normalizeInterval };
 } else {
   const manager = createSyncManager(chrome);
 
@@ -283,7 +343,7 @@ if (typeof module === "object") {
       } else if (message.action === "save-settings" && message.patch) {
         action = manager.saveSettings(message.patch);
       } else if (message.action === "sync-now" && PROVIDERS[message.provider]) {
-        action = manager.syncProvider(message.provider, { allowBackgroundTab: true, reloadExisting: true });
+        action = manager.syncProvider(message.provider, { allowBackgroundTab: true, reloadExisting: true, fromUserAction: true });
       }
     }
 

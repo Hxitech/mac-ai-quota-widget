@@ -18,6 +18,7 @@ const optGemini = document.getElementById("opt-gemini");
 const optMiniMax = document.getElementById("opt-minimax");
 const optOpenAI = document.getElementById("opt-openai");
 const optBgTab = document.getElementById("opt-bg-tab");
+const optInterval = document.getElementById("opt-interval");
 
 const syncButtons = {
   gemini: document.getElementById("sync-gemini"),
@@ -103,6 +104,9 @@ async function refreshUI() {
     optMiniMax.checked = Boolean(state.settings?.autoSyncMiniMax);
     optOpenAI.checked = Boolean(state.settings?.autoSyncOpenAI);
     optBgTab.checked = Boolean(state.settings?.backgroundTab);
+    if (optInterval && state.settings?.intervalMinutes) {
+      optInterval.value = String(state.settings.intervalMinutes);
+    }
 
     const readings = state.readings || {};
     renderCard("gemini", readings.gemini);
@@ -167,5 +171,6 @@ optGemini.addEventListener("change", () => savePatch({ autoSyncGemini: optGemini
 optMiniMax.addEventListener("change", () => savePatch({ autoSyncMiniMax: optMiniMax.checked }));
 optOpenAI.addEventListener("change", () => savePatch({ autoSyncOpenAI: optOpenAI.checked }));
 optBgTab.addEventListener("change", () => savePatch({ backgroundTab: optBgTab.checked }));
+optInterval.addEventListener("change", () => savePatch({ intervalMinutes: Number(optInterval.value) }));
 
 refreshUI();

@@ -55,19 +55,28 @@
 
     <section class="toggles">
       <label class="toggle-row">
-        <span>Gemini 每 5 分钟后台自动同步</span>
+        <span>定时同步间隔</span>
+        <select id="opt-interval">
+          <option value="5">5 分钟</option>
+          <option value="15">15 分钟</option>
+          <option value="30">30 分钟</option>
+          <option value="60">60 分钟</option>
+        </select>
+      </label>
+      <label class="toggle-row">
+        <span>Gemini 定时同步（刷新已开用量页）</span>
         <input id="opt-gemini" type="checkbox">
       </label>
       <label class="toggle-row">
-        <span>MiniMax 每 5 分钟后台自动同步</span>
+        <span>MiniMax 定时同步（刷新已开用量页）</span>
         <input id="opt-minimax" type="checkbox">
       </label>
       <label class="toggle-row">
-        <span>OpenAI Billing 每 5 分钟后台自动同步</span>
+        <span>OpenAI Billing 定时同步</span>
         <input id="opt-openai" type="checkbox">
       </label>
       <label class="toggle-row">
-        <span>无标签页时允许静默拉取并自动关闭</span>
+        <span>无标签页时允许新建临时后台标签</span>
         <input id="opt-bg-tab" type="checkbox">
       </label>
     </section>
